@@ -6,11 +6,10 @@
 STATUS (2026-09-22)
 -------------------
 **B 阶段已撤销。** 生成的 6 个 `.irs` 与配套的 `耳机-Nahimic外化-*.json`
-预设**已从 EasyEffects 目录删除**：实测效果不合格 —— 正前方向的 HRIR 左右耳
-几乎相同（261 个样本里 260 个一致），听起来只是音色被染色，既不是虚拟环绕，
-也不比直通更好。
+预设已从 EasyEffects 目录删除。当时的试听产物使用了错误的样本格式标记，
+现行导出统一由正确的 WAV 写入器生成。单个导出文件只包含一个方向的双耳响应。
 
-脚本本身逻辑正确、可复现，保留是因为：
+该历史路线的脚本保留用于离线验证：
 
 * 它是目前唯一能把这批 HRIR 喂进 EasyEffects 的途径（SOFA 路线走不通，
   见 tools/hrir_to_sofa.py 与 reverse-engineering-notes.md 陷阱 7）
@@ -34,8 +33,8 @@ layout that modern libhdf5 (>= 1.10) emits for a group.  Files written by the
 old netCDF-4 / MATLAB SOFA API (e.g. libmysofa's own reference file
 tests/LISTEN_1002_IRC_1002_C_HRIR.sofa) happen to use a layout it does read.
 
-So the HRIRs are exported as plain `.irs` instead, which the Convolver reads
-through libsndfile and which therefore always works.
+The alternative `.irs` export uses a float WAV container for a libsndfile
+reader. This tool does not activate the kernel in EasyEffects.
 
 The kernel written here is a **2-channel (stereo) WAV**: channel 0 = left-ear
 HRIR, channel 1 = right-ear HRIR.  The Convolver then convolves input L with
@@ -51,12 +50,10 @@ import argparse
 import glob
 import os
 import re
-import struct
 import sys
-import wave
-from array import array
 
 import numpy as np
+from decode_hrtf import AZIMUTH_STEP, load, records, write_wav as write_irs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARCHIVE = os.path.dirname(HERE)
@@ -64,45 +61,11 @@ SRC = os.path.join(ARCHIVE, "data", "HRTF")
 EE_IRS = os.path.expanduser(
     "~/.var/app/com.github.wwmm.easyeffects/data/easyeffects/irs")
 
-GLOBAL_HDR = 400
-RECORD = 2104
-REC_HDR = 16
-EAR_BYTES = 1044
-TAPS = 261
-AZIMUTH_STEP = 5
-FS = 48000
-
-
-def load_hex(path):
-    raw = open(path, "rb").read()
-    return bytes(int(t, 16) for t in re.findall(rb"0x([0-9A-Fa-f]{2})", raw))
-
 
 def read_all(path):
     """Return ir[M, 2, N] float32 for one .hex file."""
-    b = load_hex(path)
-    m_count = (len(b) - GLOBAL_HDR) // RECORD
-    ir = np.zeros((m_count, 2, TAPS), dtype=np.float32)
-    for k in range(m_count):
-        rec = b[GLOBAL_HDR + RECORD * k: GLOBAL_HDR + RECORD * (k + 1)]
-        for ear in range(2):
-            off = REC_HDR + ear * EAR_BYTES
-            a = array("f")
-            a.frombytes(rec[off:off + EAR_BYTES])
-            ir[k, ear, :] = a
-    return ir
-
-
-def write_irs(path, left, right):
-    """32-bit IEEE-float stereo WAV, the format EasyEffects itself writes."""
-    with wave.open(path, "wb") as w:
-        w.setnchannels(2)
-        w.setsampwidth(4)
-        w.setframerate(FS)
-        frames = bytearray()
-        for l, r in zip(left, right):
-            frames += struct.pack("<ff", float(l), float(r))
-        w.writeframes(bytes(frames))
+    return np.asarray([(left, right) for _, left, right in records(load(path))],
+                      dtype=np.float32)
 
 
 def main():

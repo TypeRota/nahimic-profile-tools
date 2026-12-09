@@ -4,13 +4,13 @@
 
 STATUS (2026-09-22) -- 留档，当前不可用
 ---------------------------------------
-本脚本能写出结构完全合规的 SOFA 文件（h5dump 校验通过），**但 EasyEffects 读不了**：
+历史导出通过了 HDF5 结构检查，当时的 EasyEffects 仍无法打开：
 它的读取端 libmysofa 自带极简 HDF5 读取器，只支持对象头 v2，又follow不了现代
 libhdf5 的组链接布局。完整错误链见 tools/hrir_to_irs.py 与
 reverse-engineering-notes.md 陷阱 7。保留备用 —— 若上游修好即可直接使用。
 
-Convert the Nahimic / A-Volute horizontal-plane HRIR set into AES69-2015 SOFA
-files that EasyEffects' Convolver can load.
+Convert the Nahimic / A-Volute horizontal-plane HRIR set into SOFA files
+for offline inspection.
 
 Input : data/HRTF/Binaural_medium_LISTEN####_48000.hex
         (format reverse-engineered in hrtf-format.md)
@@ -39,12 +39,11 @@ import datetime
 import glob
 import os
 import re
-import struct
 import sys
-from array import array
 
 import h5py
 import numpy as np
+from decode_hrtf import GLOBAL_HDR, RECORD, EAR_TAPS, SAMPLE_RATE as FS, load, records
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARCHIVE = os.path.dirname(HERE)
@@ -52,47 +51,22 @@ SRC = os.path.join(ARCHIVE, "data", "HRTF")
 EE_IRS = os.path.expanduser(
     "~/.var/app/com.github.wwmm.easyeffects/data/easyeffects/irs")
 
-GLOBAL_HDR = 400
-RECORD = 2104
-REC_HDR = 16
-EAR_BYTES = 1044
-TAPS = 261
-AZIMUTH_STEP = 5
-FS = 48000
-
-
-# --------------------------------------------------------------------------- #
-def load_hex(path):
-    """ASCII '0xNN,' per line -> raw bytes (see hrtf-format.md)."""
-    raw = open(path, "rb").read()
-    return bytes(int(t, 16) for t in re.findall(rb"0x([0-9A-Fa-f]{2})", raw))
-
-
 def read_hrirs(path):
     """Return (source_position[M,3], ir[M,2,N], delay[M,2])."""
-    b = load_hex(path)
+    b = load(path)
     if len(b) < GLOBAL_HDR or (len(b) - GLOBAL_HDR) % RECORD:
         sys.exit("%s: 长度不符合已知布局" % path)
     m_count = (len(b) - GLOBAL_HDR) // RECORD
 
     pos = np.zeros((m_count, 3))
-    ir = np.zeros((m_count, 2, TAPS))
+    ir = np.zeros((m_count, 2, EAR_TAPS))
+    # The taps already contain the onset. SOFA Data.Delay adds further delay
+    # in samples, so the additional delay stays zero.
     delay = np.zeros((m_count, 2))
 
-    for k in range(m_count):
-        rec = b[GLOBAL_HDR + RECORD * k: GLOBAL_HDR + RECORD * (k + 1)]
-        for ear in range(2):
-            off = REC_HDR + ear * EAR_BYTES
-            a = array("f")
-            a.frombytes(rec[off:off + EAR_BYTES])
-            ir[k, ear, :] = a
-            # onset = first sample above the noise floor; that is the
-            # propagation delay mysofa/EasyEffects report as Data.Delay
-            idx = np.argmax(np.abs(ir[k, ear, :]) > 1e-3)
-            delay[k, ear] = idx / FS
-
-        # SOFA spherical: azimuth 0 = front, counter-clockwise (90 = left)
-        pos[k] = (k * AZIMUTH_STEP, 0.0, 1.0)
+    for k, (azimuth, left, right) in enumerate(records(b)):
+        ir[k] = (left, right)
+        pos[k] = (azimuth, 0.0, 1.0)
 
     return pos, ir, delay
 
@@ -203,7 +177,7 @@ def write_sofa(path, pos, ir, delay, meta):
         f.create_group("Data")
         ds("Data.IR", ir, "MRN", Units="1")
         ds("Data.SamplingRate", np.array([float(FS)]), "I", Units="hertz")
-        ds("Data.Delay", delay, "MR", Units="second")
+        ds("Data.Delay", delay, "MR")
 
     return m_count, r_count, n_taps
 

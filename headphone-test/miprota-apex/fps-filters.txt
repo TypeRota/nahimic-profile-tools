@@ -1,0 +1,11 @@
+# Nahimic FPS Competition in the Lenovo sample. Factory slider points:
+# 32:-10, 64:-2, 125:+6, 250:+4, 500:0, 1000:-1, 2000:+2, 4000:+3, 8000:+2, 16000:0
+# Peaking filters with Q=1.41 are an approximation. The two 0 dB stages are omitted.
+Filter: ON PK Fc 32 Hz Gain -10 dB Q 1.41
+Filter: ON PK Fc 64 Hz Gain -2 dB Q 1.41
+Filter: ON PK Fc 125 Hz Gain 6 dB Q 1.41
+Filter: ON PK Fc 250 Hz Gain 4 dB Q 1.41
+Filter: ON PK Fc 1000 Hz Gain -1 dB Q 1.41
+Filter: ON PK Fc 2000 Hz Gain 2 dB Q 1.41
+Filter: ON PK Fc 4000 Hz Gain 3 dB Q 1.41
+Filter: ON PK Fc 8000 Hz Gain 2 dB Q 1.41

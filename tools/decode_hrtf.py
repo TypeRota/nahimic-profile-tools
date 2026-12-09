@@ -39,7 +39,8 @@ SAMPLE_RATE = 48000
 
 def load(path):
     """Read an ASCII-hex HRIR file and return the raw bytes."""
-    raw = open(path, "rb").read()
+    with open(path, "rb") as source:
+        raw = source.read()
     if raw[:2] != b"0x":  # already binary?
         return raw
     return bytes(int(t, 16) for t in re.findall(rb"0x([0-9A-Fa-f]{2})", raw))
@@ -76,6 +77,9 @@ def records(b):
         left.frombytes(rec[REC_HDR:REC_HDR + EAR_BYTES])
         right = array.array("f")
         right.frombytes(rec[REC_HDR + EAR_BYTES:REC_HDR + 2 * EAR_BYTES])
+        if sys.byteorder != "little":
+            left.byteswap()
+            right.byteswap()
         yield k * AZIMUTH_STEP, left, right
 
 
@@ -88,16 +92,17 @@ def onset(ir, thresh=1e-3):
 
 
 def write_wav(path, left, right, rate=SAMPLE_RATE):
-    """Minimal 32-bit float stereo WAV writer (no dependencies)."""
-    frames = len(left)
+    """Write an interleaved IEEE-float WAV with one frame per HRIR tap."""
     data = bytearray()
-    for l, r in zip(left, right):
+    for l, r in zip(left, right, strict=True):
         data += struct.pack("<ff", l, r)
+
     fmt = struct.pack("<HHIIHH", 3, 2, rate, rate * 8, 8, 32)  # 3 = IEEE float
-    chunks = (b"fmt ", fmt, b"data", struct.pack("<I", len(data)) + bytes(data))
-    body = b"".join(c if i % 2 else c + struct.pack("<I", len(chunks[i + 1]))
-                    for i, c in enumerate(chunks))
-    riff = b"WAVE" + body
+    fact = struct.pack("<I", len(data) // 8)
+    riff = b"WAVE" + b"".join(
+        name + struct.pack("<I", len(payload)) + payload
+        for name, payload in ((b"fmt ", fmt), (b"fact", fact), (b"data", data))
+    )
     with open(path, "wb") as fh:
         fh.write(b"RIFF" + struct.pack("<I", len(riff)) + riff)
 

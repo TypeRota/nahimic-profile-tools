@@ -1,0 +1,5 @@
+# Apply EQ before compression, so the post-EQ level feeds the detector.
+Stage: post-mix
+Preamp: -9 dB
+Include: miprota-apex/fps-filters.txt
+Include: miprota-apex/reacomp.txt

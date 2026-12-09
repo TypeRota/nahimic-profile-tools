@@ -1,0 +1,4 @@
+# Cockos ReaPlugs 2.36 x64 VST2. The values on the next line are normalized.
+# UI: -30 dB threshold, 1.5:1 ratio, 3 ms attack, 50 ms release, 1 ms RMS, hard knee.
+# Main stereo input, no lookahead or makeup, dry muted, wet at 0 dB.
+VSTPlugin: Library "reacomp-standalone.dll" Thresh 0.031622777 Ratio 0.005 Attack 0.006 Release 0.01 Pre-comp 0 Hipass 0 Lowpass 1 SignIn 0 AudIn 0 Dry 0 Wet 1 AutoMkUp 0 PreviewF 0 "RMS size" 0.001 Knee 0 AutoRel 0 ClsAttk 0 AntiAls 0
