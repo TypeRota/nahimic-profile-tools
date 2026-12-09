@@ -1,4 +1,4 @@
 # Independent experimental stereo compression.
 Stage: post-mix
-Preamp: -9 dB
+Preamp: -13 dB
 Include: miprota-apex/reacomp.txt

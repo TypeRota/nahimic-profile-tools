@@ -1,4 +1,4 @@
 # FPS Competition slider points only. See fps-filters.txt for provenance.
 Stage: post-mix
-Preamp: -9 dB
+Preamp: -13 dB
 Include: miprota-apex/fps-filters.txt

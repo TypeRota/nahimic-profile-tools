@@ -1,87 +1,130 @@
+import ctypes
+import ctypes.util
 import importlib.util
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from decode_hrtf import write_wav
+from decode_hrtf import load, write_wav
 from hrir_to_irs import read_all, write_irs
 
 
-class HrirExportTests(unittest.TestCase):
-    def test_stereo_float_wav_contains_exact_interleaved_samples(self):
-        left = (0.125, -0.5, 1.25)
-        right = (0.0, 0.75, -0.25)
+LEFT = (0.0, 1.25, -0.25) + (0.0,) * 258
+RIGHT = (0.0, 0.0, 0.5) + (0.0,) * 258
 
+
+def sample_container():
+    # Geometry and header values come from the original LISTEN file format,
+    # independently of the production decoder constants.
+    header = bytearray(400)
+    struct.pack_into("<I", header, 0, 1)
+    struct.pack_into("<I", header, 8, 151888)
+    struct.pack_into("<2I", header, 48, 48000, 2)
+    frame = struct.pack("<522f", *(LEFT + RIGHT))
+    return bytes(header) + struct.pack("<4I", 305, 0, 2104, 16) + frame + (
+        struct.pack("<4I", 305, 0, 2104, 16) + bytes(2088)
+    ) * 70 + struct.pack("<4I", 305, 0, 0, 16) + bytes(2088)
+
+
+class HrirExportTests(unittest.TestCase):
+    def test_stereo_float_wav_structure(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "az090.wav"
-            write_wav(path, left, right)
+            path = Path(directory) / "sample.wav"
+            write_wav(path, (0.125, -0.5, 1.25), (0, 0.75, -0.25))
             wav = path.read_bytes()
 
         self.assertEqual(wav[:4], b"RIFF")
+        self.assertEqual(wav[8:12], b"WAVE")
         self.assertEqual(struct.unpack_from("<I", wav, 4)[0], len(wav) - 8)
-        self.assertEqual(wav[8:16], b"WAVEfmt ")
-        self.assertEqual(struct.unpack_from("<IHHIIHH", wav, 16),
-                         (16, 3, 2, 48000, 384000, 8, 32))
-        self.assertEqual(wav[36:40], b"fact")
-        self.assertEqual(struct.unpack_from("<II", wav, 40), (4, 3))
-        self.assertEqual(wav[48:52], b"data")
-        self.assertEqual(struct.unpack_from("<I", wav, 52)[0], 24)
-        self.assertEqual(len(wav), 56 + 24)
-        self.assertEqual(struct.unpack_from("<6f", wav, 56),
-                         (0.125, 0.0, -0.5, 0.75, 1.25, -0.25))
+        offset = 12
+        chunks = {}
+        while offset < len(wav):
+            name, length = struct.unpack_from("<4sI", wav, offset)
+            self.assertNotIn(name, chunks)
+            end = offset + 8 + length
+            self.assertLessEqual(end, len(wav))
+            chunks[name] = wav[offset + 8:end]
+            offset = end + length % 2
+        self.assertEqual(offset, len(wav))
+        self.assertEqual(struct.unpack("<HHIIHHH", chunks[b"fmt "]),
+                         (3, 2, 48000, 384000, 8, 32, 0))
+        self.assertEqual(struct.unpack("<I", chunks[b"fact"]), (3,))
+        self.assertEqual(struct.unpack("<6f", chunks[b"data"]),
+                         (0.125, 0, -0.5, 0.75, 1.25, -0.25))
 
     def test_mismatched_channels_fail_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "az000.wav"
+            path = Path(directory) / "sample.wav"
             path.write_bytes(b"previous export")
             with self.assertRaises(ValueError):
-                write_wav(path, (0.0, 0.5), (0.0,))
+                write_wav(path, (0, 0.5), (0,))
             self.assertEqual(path.read_bytes(), b"previous export")
 
-    def test_irs_uses_same_format_and_preserves_full_source_frame_count(self):
-        left = (0.0, 1.25, -0.25) + (0.0,) * 258
-        right = (0.0, 0.0, 0.5) + (0.0,) * 258
-        record = bytes(16) + struct.pack("<522f", *(left + right))
-        source = bytes(400) + record
-
+    def test_bad_header_and_garbage_hex_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
-            hex_file = Path(directory) / "sample.hex"
-            hex_file.write_text("".join(f"0x{byte:02x},\r\n" for byte in source),
-                                encoding="ascii")
-            channels = read_all(hex_file)
-            path = Path(directory) / "az000.irs"
-            write_irs(path, *channels[0])
-            irs = path.read_bytes()
+            path = Path(directory) / "bad.hex"
+            source = bytearray(sample_container())
+            struct.pack_into("<I", source, 48, 44100)
+            path.write_bytes(source)
+            with self.assertRaisesRegex(ValueError, "audio format"):
+                load(path)
+            path.write_bytes(b"0x01,\nnot-a-byte\n")
+            with self.assertRaisesRegex(ValueError, "malformed ASCII"):
+                load(path)
 
-        self.assertEqual(channels.shape, (1, 2, 261))
-        self.assertEqual(struct.unpack_from("<H", irs, 20)[0], 3)
-        self.assertEqual(struct.unpack_from("<I", irs, 44)[0], 261)
-        self.assertEqual(struct.unpack_from("<I", irs, 52)[0], 2088)
-        self.assertEqual(len(irs), 2144)
-        self.assertEqual(struct.unpack_from("<6f", irs, 56),
-                         (0.0, 0.0, 1.25, 0.0, -0.25, 0.5))
+    @unittest.skipUnless(shutil.which("ffmpeg"), "independent WAV reader requires FFmpeg")
+    def test_irs_round_trip_through_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sample.hex"
+            source.write_bytes(b"\n".join(b"0x%02x," % byte for byte in sample_container()))
+            channels = read_all(source)
+            irs = Path(directory) / "sample.irs"
+            write_irs(irs, *channels[0])
+            render = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", str(irs), "-f", "f32le", "-"],
+                capture_output=True, check=True,
+            )
 
-    @unittest.skipUnless(importlib.util.find_spec("h5py"), "SOFA export requires h5py")
-    def test_sofa_preserves_onset_without_adding_external_delay(self):
-        import h5py
+        self.assertEqual(channels.shape, (72, 2, 261))
+        self.assertEqual(len(render.stdout), 2088)
+        self.assertEqual(list(struct.iter_unpack("<ff", render.stdout)),
+                         list(zip(LEFT, RIGHT, strict=True)))
+
+    @unittest.skipUnless(importlib.util.find_spec("sofar"), "SOFA export requires sofar")
+    def test_sofa_passes_netcdf_and_playback_reader(self):
+        import numpy as np
+        import sofar
+        from netCDF4 import Dataset
         from hrir_to_sofa import read_hrirs, write_sofa
 
-        left = (0.0, 0.0, 0.5) + (0.0,) * 258
-        right = (0.0, 0.0, 0.0, 0.25) + (0.0,) * 257
-        metadata = dict.fromkeys(
-            ("title", "origin", "database", "license", "history", "references", "author", "comment"),
-            "Synthetic regression sample",
-        )
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.bin"
-            source.write_bytes(bytes(416) + struct.pack("<522f", *(left + right)))
-            path = Path(directory) / "export.sofa"
-            write_sofa(path, *read_hrirs(source), metadata)
-            with h5py.File(path) as output:
-                self.assertEqual(output["Data.Delay"][...].tolist(), [[0.0, 0.0]])
-                self.assertEqual(output["Data.IR"][0, 0, :].tolist(), list(left))
-                self.assertEqual(output["Data.IR"][0, 1, :].tolist(), list(right))
+            source.write_bytes(sample_container())
+            path = Path(directory) / "sample.sofa"
+            write_sofa(path, *read_hrirs(source), "Synthetic regression")
+            sofar.read_sofa(str(path), verify=True)
+            with Dataset(path) as output:
+                np.testing.assert_array_equal(output["Data.Delay"][:], [[0, 0]])
+                np.testing.assert_array_equal(output["Data.IR"][0], [LEFT, RIGHT])
+                self.assertEqual(output["Data.IR"].shape, (72, 2, 261))
+
+            library = ctypes.util.find_library("mysofa")
+            if library:
+                reader = ctypes.CDLL(library)
+                reader.mysofa_load.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+                reader.mysofa_load.restype = ctypes.c_void_p
+                reader.mysofa_check.argtypes = [ctypes.c_void_p]
+                reader.mysofa_free.argtypes = [ctypes.c_void_p]
+                status = ctypes.c_int()
+                handle = reader.mysofa_load(bytes(path), ctypes.byref(status))
+                self.assertTrue(handle, f"libmysofa load returned {status.value}")
+                try:
+                    self.assertEqual(reader.mysofa_check(handle), 0)
+                finally:
+                    reader.mysofa_free(handle)
 
 
 if __name__ == "__main__":

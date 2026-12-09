@@ -24,7 +24,7 @@ test -f "$lab/apo/VSTPlugins/reacomp-standalone.dll"
 mkdir -p -- "$lab/config" "$lab/render"
 cp -a -- "$tools_dir/../headphone-test/miprota-apex" "$lab/config/"
 
-for rate in 48000 44100; do
+for rate in 44100 48000 96000; do
     python3 "$tools_dir/validate_headphone_presets.py" generate "$lab/render/$rate" --rate "$rate"
 done
 
@@ -34,7 +34,7 @@ set -euo pipefail
 cd -- "$1"
 wine reg add 'HKLM\SOFTWARE\EqualizerAPO' /v InstallPath /t REG_SZ /d "$(winepath -w "$1/apo")" /f
 wine reg add 'HKLM\SOFTWARE\EqualizerAPO' /v ConfigPath /t REG_SZ /d "$(winepath -w "$1/config")" /f
-for rate in 48000 44100; do
+for rate in 44100 48000 96000; do
     output="$1/render/$rate"
     for config in config/miprota-apex/0*.txt; do
         name=${config##*/}
@@ -53,8 +53,8 @@ if (( benchmark_status != 0 )); then
     exit "$benchmark_status"
 fi
 
-for rate in 48000 44100; do
+for rate in 44100 48000 96000; do
     python3 "$tools_dir/validate_headphone_presets.py" check "$results/$rate" --rate "$rate" \
         > "$results/$rate/results.json"
 done
-printf 'Validated both sample rates. Results in %s\n' "$results"
+printf 'Validated 44.1, 48 and 96 kHz. Results in %s\n' "$results"

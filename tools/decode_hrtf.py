@@ -34,16 +34,34 @@ REC_HDR = 16
 EAR_BYTES = 1044
 EAR_TAPS = EAR_TAPS_N = 261
 AZIMUTH_STEP = 5
+AZIMUTHS = 360 // AZIMUTH_STEP
 SAMPLE_RATE = 48000
 
 
 def load(path):
-    """Read an ASCII-hex HRIR file and return the raw bytes."""
+    """Read and validate the known 72-direction LISTEN container."""
     with open(path, "rb") as source:
         raw = source.read()
-    if raw[:2] != b"0x":  # already binary?
-        return raw
-    return bytes(int(t, 16) for t in re.findall(rb"0x([0-9A-Fa-f]{2})", raw))
+    if raw.lstrip().lower().startswith(b"0x"):
+        lines = raw.split()
+        token = re.compile(rb"0[xX]([0-9A-Fa-f]{2}),")
+        if any(token.fullmatch(line) is None for line in lines):
+            raise ValueError(f"{path}: malformed ASCII hex byte")
+        raw = bytes(int(line[2:4], 16) for line in lines)
+
+    expected_size = GLOBAL_HDR + AZIMUTHS * RECORD
+    if len(raw) != expected_size:
+        raise ValueError(f"{path}: unsupported LISTEN container length {len(raw)}")
+    version, _, size, _ = struct.unpack_from("<4I", raw)
+    rate, channels = struct.unpack_from("<2I", raw, 0x30)
+    if (version, size, rate, channels) != (1, expected_size, SAMPLE_RATE, 2):
+        raise ValueError(f"{path}: unsupported LISTEN version, size, or audio format")
+    for index in range(AZIMUTHS):
+        tag, flags, length, header_size = struct.unpack_from("<4I", raw, GLOBAL_HDR + index * RECORD)
+        if ((tag, flags, header_size) != (305, 0, REC_HDR)
+                or (length != RECORD and (index != AZIMUTHS - 1 or length != 0))):
+            raise ValueError(f"{path}: unsupported LISTEN direction header at index {index}")
+    return raw
 
 
 def global_header(b):
@@ -97,7 +115,8 @@ def write_wav(path, left, right, rate=SAMPLE_RATE):
     for l, r in zip(left, right, strict=True):
         data += struct.pack("<ff", l, r)
 
-    fmt = struct.pack("<HHIIHH", 3, 2, rate, rate * 8, 8, 32)  # 3 = IEEE float
+    # Non-PCM WAVEFORMATEX includes cbSize, zero for this IEEE float format.
+    fmt = struct.pack("<HHIIHHH", 3, 2, rate, rate * 8, 8, 32, 0)
     fact = struct.pack("<I", len(data) // 8)
     riff = b"WAVE" + b"".join(
         name + struct.pack("<I", len(payload)) + payload

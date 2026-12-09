@@ -32,10 +32,10 @@ from collections import OrderedDict
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ARCHIVE = os.path.dirname(HERE)
+ARCHIVE = os.environ.get("NAHIMIC_ARCHIVE", os.path.dirname(HERE))
 SRC = os.path.join(ARCHIVE, "data", "ui-eq-presets")
-EE_OUT = os.path.expanduser(
-    "~/.var/app/com.github.wwmm.easyeffects/data/easyeffects/output")
+EE_OUT = os.path.join(os.environ.get("EASYEFFECTS_DATA", os.path.expanduser(
+    "~/.var/app/com.github.wwmm.easyeffects/data/easyeffects")), "output")
 
 # Nahimic slider frequencies -> Hz
 BANDS = [
@@ -57,10 +57,10 @@ SCENARIO_CN = {"Music": "音乐", "Movie": "电影",
                "Gaming": "游戏", "Communication": "通讯"}
 
 
-def peaking_response(gains, freqs=None, q=Q, fs=FS, n=1 << 15):
-    """Combined magnitude response (dB) of cascaded RBJ peaking filters."""
-    f = np.linspace(20.0, fs / 2.0, n) if freqs is None else freqs
-    H = np.ones(len(f), dtype=complex)
+def peaking_transfer(gains, frequencies, q, fs):
+    """Complex transfer function of the cascaded peaking filters."""
+    response = np.ones(len(frequencies), dtype=complex)
+    z = np.exp(-1j * 2.0 * np.pi * frequencies / fs)
     for g_db, f0 in zip(gains, (b[1] for b in BANDS)):
         A = 10.0 ** (g_db / 40.0)
         w0 = 2.0 * np.pi * f0 / fs
@@ -72,9 +72,21 @@ def peaking_response(gains, freqs=None, q=Q, fs=FS, n=1 << 15):
         a0 = 1 + alpha / A
         a1 = -2 * cosw0
         a2 = 1 - alpha / A
-        z = np.exp(-1j * 2.0 * np.pi * f / fs)
-        H *= (b0 + b1 * z + b2 * z ** 2) / (a0 + a1 * z + a2 * z ** 2)
-    return f, 20.0 * np.log10(np.abs(H))
+        response *= (b0 + b1 * z + b2 * z ** 2) / (a0 + a1 * z + a2 * z ** 2)
+    return response
+
+
+def peaking_response(gains, freqs=None, q=Q, fs=FS, n=1 << 15):
+    """Combined magnitude response (dB) of cascaded RBJ peaking filters."""
+    f = np.linspace(20.0, fs / 2.0, n) if freqs is None else np.asarray(freqs)
+    return f, 20.0 * np.log10(np.abs(peaking_transfer(gains, f, q, fs)))
+
+
+def peaking_impulse(gains, fs, q=Q):
+    """Two seconds of the filter impulse, for sample peak budgeting."""
+    n = 2 * int(fs)
+    frequencies = np.fft.rfftfreq(n, 1.0 / fs)
+    return np.fft.irfft(peaking_transfer(gains, frequencies, q, fs), n=n)
 
 
 def band_block(freq, gain, q=Q):

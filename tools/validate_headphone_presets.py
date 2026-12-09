@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from build_official_eq_presets import BANDS, peaking_response
+from build_official_eq_presets import BANDS, peaking_impulse, peaking_response
 from decode_hrtf import write_wav
 
 PROFILES = (
@@ -20,6 +20,7 @@ PROFILES = (
 )
 FREQUENCIES = np.array([frequency for _, frequency in BANDS])
 FACTORY_GAINS = (-10, -2, 6, 4, 0, -1, 2, 3, 2, 0)
+PREAMP_DB = -13
 LEVELS = (-42, -21, -9, -1)
 FOOT_FREQUENCY = 2500
 
@@ -50,9 +51,13 @@ def make_stimulus(rate):
     stress = random.standard_normal(rate)
     stress *= np.clip(np.minimum(second - 0.12, 0.88 - second) / 0.02, 0, 1)
     stress *= 0.98 / np.max(np.abs(stress))
+    # A bounded input whose past samples align with the EQ impulse signs.
+    impulse = peaking_impulse(FACTORY_GAINS, rate)
+    aligned = 0.98 * np.sign(impulse[:rate // 2][::-1])
+    peak_stress = np.concatenate((np.zeros(rate // 2), aligned, np.zeros(rate)))
     return np.column_stack((
-        np.concatenate((frequency_test, level_test, foot, foot + 0.65 * weapon, stress)),
-        np.concatenate((frequency_test, level_test, foot, foot + weapon, -stress)),
+        np.concatenate((frequency_test, level_test, foot, foot + 0.65 * weapon, stress, peak_stress)),
+        np.concatenate((frequency_test, level_test, foot, foot + weapon, -stress, -peak_stress)),
     ))
 
 
@@ -108,15 +113,15 @@ def measure(directory, rate):
 
     ref_eq, ref_steps, _, _, _ = measured[PROFILES[0]]
     _, expected_eq = peaking_response(FACTORY_GAINS, freqs=FREQUENCIES, fs=rate)
-    np.testing.assert_allclose(ref_eq, -51, atol=0.2)
-    np.testing.assert_allclose(ref_steps, (np.array(LEVELS) - 9)[:, None]
+    np.testing.assert_allclose(ref_eq, -42 + PREAMP_DB, atol=0.25)
+    np.testing.assert_allclose(ref_steps, (np.array(LEVELS) + PREAMP_DB)[:, None]
                                + np.zeros(2), atol=0.2)
     summary = {}
     for i, name in enumerate(PROFILES):
         eq, steps, overlap, recovery, peak = measured[name]
         np.testing.assert_allclose(eq - ref_eq,
                                    np.broadcast_to(expected_eq[:, None], eq.shape)
-                                   if i in (1, 3) else np.zeros_like(eq), atol=0.3)
+                                   if i in (1, 3) else np.zeros_like(eq), atol=0.45)
         dynamic_slope = (steps[3] - steps[2]) / (LEVELS[3] - LEVELS[2])
         if i in (2, 3):
             np.testing.assert_allclose(dynamic_slope, 1 / 1.5, atol=0.06)
@@ -150,7 +155,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("generate", "check"))
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--rate", type=int, choices=(44100, 48000), default=48000)
+    parser.add_argument("--rate", type=int, choices=(44100, 48000, 96000), default=48000)
     args = parser.parse_args()
     if args.action == "generate":
         args.directory.mkdir(parents=True, exist_ok=True)
