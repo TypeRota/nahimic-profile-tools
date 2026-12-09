@@ -1,11 +1,22 @@
 import base64
 import json
+import os
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from nahimic_archive import read_eq, read_fir, read_nsx
+from nahimic_archive import inspect_nsx, read_eq, read_fir, read_nsx
+
+
+def setUpModule():
+    if os.environ.get("NAHIMIC_REQUIRE_TEST_TOOLS") == "1":
+        for tool in ("cabextract", "gcab"):
+            if not shutil.which(tool):
+                raise RuntimeError(f"Missing required test dependency: {tool}")
 
 
 class ArchiveBoundaryTests(unittest.TestCase):
@@ -32,6 +43,34 @@ class ArchiveBoundaryTests(unittest.TestCase):
         bad = struct.pack("<f", float("nan")) + good[4:]
         with self.assertRaisesRegex(ValueError, "non-finite"):
             read_fir([base64.b64encode(bad).decode()], "left")
+
+    @unittest.skipUnless(shutil.which("gcab") and shutil.which("cabextract"),
+                         "cabinet round trip requires gcab and cabextract")
+    def test_cab_and_directory_reports_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / "AudioProfiles"
+            nested.mkdir()
+            member = nested / "Gaming.nsx"
+            member.write_bytes(b'<nhSettings><Settings><kSet_CompressorState Value="0"/>'
+                               b'</Settings></nhSettings>')
+            cabinet = root / "synthetic.cab"
+            subprocess.run(["gcab", "-c", cabinet.name, "AudioProfiles/Gaming.nsx"],
+                           cwd=root, check=True, capture_output=True)
+            direct = inspect_nsx(root)
+            extracted = inspect_nsx(cabinet, "AudioProfiles/Gaming.nsx")
+            self.assertEqual(direct, extracted)
+            self.assertEqual(extracted[0]["settings"], {"kSet_CompressorState": ["0"]})
+
+    def test_invalid_eq_cli_prints_diagnostic_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.json"
+            path.write_text("{}", encoding="utf-8")
+            result = subprocess.run([sys.executable, "-m", "nahimic_archive", "convert-eq",
+                                     str(path), "apo"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("ten Nahimic UI EQ slider keys", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
     def test_ui_eq_requires_known_keys_and_numeric_gain_types(self):
         keys = ("32Hz", "64Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz",

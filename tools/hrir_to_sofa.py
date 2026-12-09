@@ -7,12 +7,12 @@ renderer or a headset calibration.
 """
 
 import argparse
+from importlib.util import find_spec
 import os
 import re
 from pathlib import Path
 
 import numpy as np
-import sofar
 
 from decode_hrtf import SAMPLE_RATE, load, records
 
@@ -32,6 +32,8 @@ def read_hrirs(path):
 
 
 def write_sofa(path, positions, impulses, title):
+    import sofar
+
     sofa = sofar.Sofa("SimpleFreeFieldHRIR", version="1.0")
     sofa.GLOBAL_Title = title
     sofa.GLOBAL_Origin = "A-Volute Nahimic assets, derived from IRCAM LISTEN"
@@ -48,19 +50,27 @@ def write_sofa(path, positions, impulses, title):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--subject", action="append", help="LISTEN subject number. May repeat.")
+    parser.add_argument("--input-dir", type=Path, default=SRC, help="Directory of LISTEN hex assets")
     parser.add_argument("--outdir", type=Path, default=EE_IRS)
     parser.add_argument("--no-average", action="store_true")
     args = parser.parse_args()
+    if find_spec("sofar") is None:
+        parser.error("SOFA export requires sofar. Install with: python -m pip install '.[sofa]'")
 
     files = {}
-    for path in sorted(SRC.glob("Binaural_medium_LISTEN*_48000.hex")):
+    for path in sorted(args.input_dir.glob("Binaural_medium_LISTEN*_48000.hex")):
         match = re.fullmatch(r"Binaural_medium_LISTEN(\d+)_48000\.hex", path.name)
         if match:
             files[match[1]] = path
     subjects = list(dict.fromkeys(args.subject)) if args.subject else list(files)
     if not subjects or any(subject not in files for subject in subjects):
-        parser.error(f"Unknown LISTEN subjects in {SRC}. Available: {', '.join(files) or 'none'}")
+        parser.error(f"Unknown LISTEN subjects in {args.input_dir}. Available: {', '.join(files) or 'none'}")
 
+    outputs = [args.outdir / f"Nahimic-HRTF-LISTEN{subject}.sofa" for subject in subjects]
+    if not args.no_average:
+        outputs.append(args.outdir / "Nahimic-HRTF-average.sofa")
+    if existing := next((path for path in outputs if path.exists() or path.is_symlink()), None):
+        parser.error(f"Choose a new output directory; {existing.name} already exists")
     args.outdir.mkdir(parents=True, exist_ok=True)
     loaded = []
     for subject in subjects:

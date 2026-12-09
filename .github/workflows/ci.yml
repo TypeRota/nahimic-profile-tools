@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install independent readers and cabinet tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y cabextract ffmpeg gcab libmysofa1
+      - name: Build and install the wheel
+        run: |
+          python -m pip install build
+          python -m build
+          python -m pip install "$(find "$PWD/dist" -name '*.whl' -print -quit)[sofa]"
+      - name: Test installed tools
+        env:
+          NAHIMIC_REQUIRE_TEST_TOOLS: "1"
+        run: |
+          cd "$RUNNER_TEMP"
+          python -W error::ResourceWarning -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+          nahimic-profile --help
+          nahimic-hrtf --help
+          nahimic-hrir-irs --help
+          nahimic-hrir-sofa --help
+          bash -n "$GITHUB_WORKSPACE/tools/benchmark_headphone_presets.sh"

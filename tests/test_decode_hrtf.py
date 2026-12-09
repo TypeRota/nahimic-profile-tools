@@ -1,10 +1,12 @@
 import ctypes
 import ctypes.util
 import importlib.util
+import os
 import shutil
 import struct
 import subprocess
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
@@ -27,6 +29,17 @@ def sample_container():
     return bytes(header) + struct.pack("<4I", 305, 0, 2104, 16) + frame + (
         struct.pack("<4I", 305, 0, 2104, 16) + bytes(2088)
     ) * 70 + struct.pack("<4I", 305, 0, 0, 16) + bytes(2088)
+
+
+def setUpModule():
+    if os.environ.get("NAHIMIC_REQUIRE_TEST_TOOLS") == "1":
+        for name, present in (
+            ("ffmpeg", shutil.which("ffmpeg")),
+            ("sofar", importlib.util.find_spec("sofar")),
+            ("libmysofa", ctypes.util.find_library("mysofa")),
+        ):
+            if not present:
+                raise RuntimeError(f"Missing required test dependency: {name}")
 
 
 class HrirExportTests(unittest.TestCase):
@@ -74,6 +87,17 @@ class HrirExportTests(unittest.TestCase):
             path.write_bytes(b"0x01,\nnot-a-byte\n")
             with self.assertRaisesRegex(ValueError, "malformed ASCII"):
                 load(path)
+
+    def test_export_cli_retains_existing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.bin"
+            source.write_bytes(sample_container())
+            command = [sys.executable, "-m", "decode_hrtf", "wav", str(source), "0"]
+            result = subprocess.run([*command, str(source)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(source.read_bytes(), sample_container())
+            self.assertIn("File exists", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "independent WAV reader requires FFmpeg")
     def test_irs_round_trip_through_ffmpeg(self):

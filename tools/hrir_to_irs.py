@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """Export individual A-Volute directions as stereo float WAV (.irs).
 
-Left and right kernels correspond to one source direction. See hrtf-format.md
-for verified SOFA export and the distinction from multichannel rendering.
+Left and right kernels correspond to one source direction. A stereo kernel
+represents that fixed direction.
 """
 
 import argparse
@@ -34,14 +34,15 @@ def main():
                     help="方位角，0=正前 90=左 180=后 270=右（默认 0）")
     ap.add_argument("--all-azimuths", action="store_true",
                     help="导出全部 72 个方位（每个受试者 72 个文件）")
+    ap.add_argument("--input-dir", default=SRC, help="Directory of LISTEN hex assets")
     ap.add_argument("--outdir", default=EE_IRS)
     args = ap.parse_args()
     if not args.all_azimuths and args.azimuth % AZIMUTH_STEP:
         ap.error(f"azimuth must be a multiple of {AZIMUTH_STEP} degrees")
 
-    files = sorted(glob.glob(os.path.join(SRC, "Binaural_medium_LISTEN*_48000.hex")))
+    files = sorted(glob.glob(os.path.join(args.input_dir, "Binaural_medium_LISTEN*_48000.hex")))
     if not files:
-        sys.exit("在 %s 找不到 HRIR 文件" % SRC)
+        ap.error(f"No LISTEN hex files found in {args.input_dir}")
     os.makedirs(args.outdir, exist_ok=True)
 
     print("%-34s %s" % ("输出文件", "来源"))
@@ -61,14 +62,14 @@ def main():
             for k in range(ir.shape[0]):
                 name = "Nahimic-HRTF-L%s-az%03d" % (subject, k * AZIMUTH_STEP)
                 write_irs(os.path.join(args.outdir, name + ".irs"),
-                          ir[k, 0], ir[k, 1])
+                          ir[k, 0], ir[k, 1], exclusive=True)
                 written += 1
             print("%-34s 全部 72 个方位" % ("Nahimic-HRTF-L%s-az***" % subject))
         else:
             k = (args.azimuth % 360) // AZIMUTH_STEP
             name = "Nahimic-HRTF-L%s-az%03d" % (subject, k * AZIMUTH_STEP)
             write_irs(os.path.join(args.outdir, name + ".irs"),
-                      ir[k, 0], ir[k, 1])
+                      ir[k, 0], ir[k, 1], exclusive=True)
             written += 1
             print("%-34s LISTEN %s @ %d°" % (name, subject, k * AZIMUTH_STEP))
 
@@ -76,9 +77,9 @@ def main():
         avg = avg / len(files)
         k = (args.azimuth % 360) // AZIMUTH_STEP
         name = "Nahimic-HRTF-average-az%03d" % (k * AZIMUTH_STEP)
-        write_irs(os.path.join(args.outdir, name + ".irs"), avg[k, 0], avg[k, 1])
+        write_irs(os.path.join(args.outdir, name + ".irs"), avg[k, 0], avg[k, 1], exclusive=True)
         written += 1
-        print("%-34s 5 受试者平均" % name)
+        print("%-34s %d 受试者平均" % (name, len(files)))
 
     print("\n写出 %d 个 .irs → %s" % (written, args.outdir))
     if not args.all_azimuths:

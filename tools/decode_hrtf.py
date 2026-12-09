@@ -4,7 +4,7 @@
 Decode the A-Volute "Horizontal plane generic binaural IR" files shipped with
 Nahimic (Assets/HRTF/*.hex) into plain float32 HRIR pairs.
 
-Format (reverse-engineered, see hrtf-format.md)
+Known container layout
 ----------------------------------------------
     file   = 400-byte global header + 72 records x 2104 bytes
     record = 16-byte record header + 1044-byte left ear + 1044-byte right ear
@@ -22,6 +22,7 @@ Usage
     ./decode_hrtf.py all     <file> outdir        # export all 72 azimuths
 """
 
+import argparse
 import array
 import os
 import re
@@ -109,7 +110,7 @@ def onset(ir, thresh=1e-3):
     return -1
 
 
-def write_wav(path, left, right, rate=SAMPLE_RATE):
+def write_wav(path, left, right, rate=SAMPLE_RATE, *, exclusive=False):
     """Write an interleaved IEEE-float WAV with one frame per HRIR tap."""
     data = bytearray()
     for l, r in zip(left, right, strict=True):
@@ -122,7 +123,7 @@ def write_wav(path, left, right, rate=SAMPLE_RATE):
         name + struct.pack("<I", len(payload)) + payload
         for name, payload in ((b"fmt ", fmt), (b"fact", fact), (b"data", data))
     )
-    with open(path, "wb") as fh:
+    with open(path, "xb" if exclusive else "wb") as fh:
         fh.write(b"RIFF" + struct.pack("<I", len(riff)) + riff)
 
 
@@ -164,17 +165,17 @@ def cmd_dump(path, azimuth):
         print("  first 16 L:", " ".join("%+.4f" % x for x in l[:16]))
         print("  first 16 R:", " ".join("%+.4f" % x for x in r[:16]))
         return
-    sys.exit("azimuth %d not found" % azimuth)
+    raise ValueError(f"azimuth {azimuth} not found; choose a multiple of {AZIMUTH_STEP} degrees")
 
 
 def cmd_wav(path, azimuth, out):
     b = load(path)
     for az, l, r in records(b):
         if az == azimuth % 360:
-            write_wav(out, l, r)
+            write_wav(out, l, r, exclusive=True)
             print("wrote %s (azimuth %d)" % (out, az))
             return
-    sys.exit("azimuth %d not found" % azimuth)
+    raise ValueError(f"azimuth {azimuth} not found; choose a multiple of {AZIMUTH_STEP} degrees")
 
 
 def cmd_all(path, outdir):
@@ -182,21 +183,39 @@ def cmd_all(path, outdir):
     os.makedirs(outdir, exist_ok=True)
     for az, l, r in records(b):
         p = os.path.join(outdir, "az%03d.wav" % az)
-        write_wav(p, l, r)
+        write_wav(p, l, r, exclusive=True)
     print("wrote 72 WAVs to %s" % outdir)
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Inspect and export known Nahimic LISTEN HRIRs.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    info = actions.add_parser("info", help="Print the container header and directional summary")
+    info.add_argument("input")
+    dump = actions.add_parser("dump", help="Print samples for one direction")
+    dump.add_argument("input")
+    dump.add_argument("azimuth", type=int)
+    wav = actions.add_parser("wav", help="Write one stereo float WAV")
+    wav.add_argument("input")
+    wav.add_argument("azimuth", type=int)
+    wav.add_argument("output")
+    all_directions = actions.add_parser("all", help="Export all 72 directions to a directory")
+    all_directions.add_argument("input")
+    all_directions.add_argument("outdir")
+    args = parser.parse_args()
+
+    try:
+        if args.action == "info":
+            cmd_info(args.input)
+        elif args.action == "dump":
+            cmd_dump(args.input, args.azimuth)
+        elif args.action == "wav":
+            cmd_wav(args.input, args.azimuth, args.output)
+        else:
+            cmd_all(args.input, args.outdir)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    cmd, args = sys.argv[1], sys.argv[2:]
-    if cmd == "info":
-        cmd_info(*args)
-    elif cmd == "dump":
-        cmd_dump(args[0], int(args[1]))
-    elif cmd == "wav":
-        cmd_wav(args[0], int(args[1]), args[2])
-    elif cmd == "all":
-        cmd_all(args[0], args[1])
-    else:
-        sys.exit(__doc__)
+    main()

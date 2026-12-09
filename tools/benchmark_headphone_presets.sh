@@ -22,7 +22,7 @@ trap 'wineserver -k 2>/dev/null || true; rm -rf -- "$lab"' EXIT
 test -f "$lab/apo/Benchmark.exe"
 test -f "$lab/apo/VSTPlugins/reacomp-standalone.dll"
 mkdir -p -- "$lab/config" "$lab/render"
-cp -a -- "$tools_dir/../headphone-test/miprota-apex" "$lab/config/"
+cp -a -- "$tools_dir/../examples/equalizer-apo/miprota-apex" "$lab/config/"
 
 for rate in 44100 48000 96000; do
     python3 "$tools_dir/validate_headphone_presets.py" generate "$lab/render/$rate" --rate "$rate"

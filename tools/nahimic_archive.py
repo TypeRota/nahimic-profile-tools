@@ -9,7 +9,6 @@ import math
 import re
 import struct
 import subprocess
-import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -127,34 +126,41 @@ def main():
                      help="Explicit source rate. The raw tap array does not specify it.")
     args = parser.parse_args()
 
-    if args.action == "inspect-nsx":
-        print(json.dumps(inspect_nsx(args.input, args.member), indent=2, ensure_ascii=False))
-    elif args.action == "inspect-hrtf":
-        raw = load(args.input)
-        print(json.dumps({**global_header(raw), "directions": AZIMUTHS, "taps": EAR_TAPS,
-                          "sha256": hashlib.sha256(raw).hexdigest()}, indent=2))
-    elif args.action == "convert-eq":
-        gains = read_eq(args.input)
-        impulse = peaking_impulse(gains, args.rate)
-        sample_peak = 20 * math.log10(float(abs(impulse).sum()))
-        preamp = -(math.ceil(max(0, sample_peak) * 100) / 100 + 1)
-        if args.target == "easyeffects":
-            print(json.dumps(build_preset(gains, preamp), indent=2))
+    try:
+        if args.action == "inspect-nsx":
+            print(json.dumps(inspect_nsx(args.input, args.member), indent=2, ensure_ascii=False))
+        elif args.action == "inspect-hrtf":
+            raw = load(args.input)
+            print(json.dumps({**global_header(raw), "directions": AZIMUTHS, "taps": EAR_TAPS,
+                              "sha256": hashlib.sha256(raw).hexdigest()}, indent=2))
+        elif args.action == "convert-eq":
+            gains = read_eq(args.input)
+            impulse = peaking_impulse(gains, args.rate)
+            sample_peak = 20 * math.log10(float(abs(impulse).sum()))
+            preamp = -(math.ceil(max(0, sample_peak) * 100) / 100 + 1)
+            if args.target == "easyeffects":
+                print(json.dumps(build_preset(gains, preamp), indent=2))
+            else:
+                print("# Nahimic UI slider gains as peaking approximations")
+                print(f"Preamp: {preamp:.2f} dB")
+                for (_, frequency), gain in zip(BANDS, gains, strict=True):
+                    if gain:
+                        print(f"Filter: ON PK Fc {frequency:g} Hz Gain {gain:g} dB Q {Q:g}")
         else:
-            print("# Nahimic UI slider gains as peaking approximations")
-            print(f"Preamp: {preamp:.2f} dB")
-            for (_, frequency), gain in zip(BANDS, gains, strict=True):
-                if gain:
-                    print(f"Filter: ON PK Fc {frequency:g} Hz Gain {gain:g} dB Q {Q:g}")
-    else:
-        settings = read_nsx(args.input.read_bytes()).get("Settings", {})
-        if not all(key in settings for key in FIR_KEYS):
-            parser.error("Selected NSX has no supported stereo device correction FIR")
-        if args.output.exists():
-            parser.error("Choose a new FIR output file")
-        _, left = read_fir(settings[FIR_KEYS[0]], FIR_KEYS[0])
-        _, right = read_fir(settings[FIR_KEYS[1]], FIR_KEYS[1])
-        write_wav(args.output, left, right, args.rate)
+            settings = read_nsx(args.input.read_bytes()).get("Settings", {})
+            if not all(key in settings for key in FIR_KEYS):
+                parser.error("Selected NSX has no supported stereo device correction FIR")
+            _, left = read_fir(settings[FIR_KEYS[0]], FIR_KEYS[0])
+            _, right = read_fir(settings[FIR_KEYS[1]], FIR_KEYS[1])
+            write_wav(args.output, left, right, args.rate, exclusive=True)
+    except (OSError, ValueError, ElementTree.ParseError) as error:
+        parser.error(str(error))
+    except subprocess.CalledProcessError as error:
+        if isinstance(error.stderr, bytes):
+            details = error.stderr.decode(errors="replace").strip()
+        else:
+            details = (error.stderr or "").strip()
+        parser.error(details or str(error))
 
 
 if __name__ == "__main__":
